@@ -5,7 +5,7 @@
     "license": "Apache-2.0",
     "require": {
         "php": "^8.5.13",
-        "laravel/framework": "~13.40.0",
+        "laravel/framework": "~13.44.1",
         "laravel/tinker": "^3.0",
         "spatie/laravel-passkeys": "^1.3"
     },
