@@ -48,6 +48,9 @@ Route::middleware('auth')->group(function () {
     Route::post('/notion', [BusinessCardController::class, 'pushToNotion'])
         ->middleware('throttle:notionPageCreation')
         ->name('cards.notion');
+    Route::post('/notion/photos', [BusinessCardController::class, 'retryNotionPhotos'])
+        ->middleware('throttle:notionPageCreation')
+        ->name('cards.notion.photos');
     Route::post('/clear', [BusinessCardController::class, 'clear'])->name('cards.clear');
 
 });

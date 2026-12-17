@@ -2,7 +2,13 @@
 
 namespace App\Http\Controllers;
 
+use App\Services\NotionCardPhotos;
+use App\Services\PendingCardPhotos;
 use Closure;
+use DomainException;
+use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\PendingRequest;
+use Illuminate\Http\Client\Response;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Cache;
@@ -17,7 +23,11 @@ class BusinessCardController extends Controller
 
     private array $imageExtensions = ['jpg', 'jpeg', 'png'];
 
-    // 画像を保存せず、そのままOpenAIに渡して解析する
+    public function __construct(
+        private readonly PendingCardPhotos $photos,
+        private readonly NotionCardPhotos $notionPhotos,
+    ) {}
+
     public function analyze(Request $request)
     {
         $extensionRule = function (string $attribute, $value, Closure $fail) {
@@ -36,19 +46,12 @@ class BusinessCardController extends Controller
             }
         };
 
-        $request->validate([
-            'front' => ['nullable', 'image', 'max:4096', $extensionRule],
-            'back' => ['nullable', 'image', 'max:4096', $extensionRule],
-        ]);
+        $rules = ['nullable', 'image', 'mimetypes:image/jpeg,image/png', 'max:4096', $extensionRule];
+        $request->validate(['front' => $rules, 'back' => $rules]);
 
         if (! $request->file('front') && ! $request->file('back')) {
             return back()->withErrors(['analyze' => '表面または裏面の画像を選択してください'])->withInput();
         }
-
-        $images = array_filter([
-            $request->file('front')?->getRealPath(),
-            $request->file('back')?->getRealPath(),
-        ]);
 
         $prompt = '名刺画像から以下をJSONで回答してください（省略可の値は null を許容）。'
             .' {"name":string,"job_title":string|null,"company":string|null,"address":string|null,"website":string|null,"email":string|null,"phone_number_1":string|null,"phone_number_2":string|null,"industry":string|null}';
@@ -70,8 +73,6 @@ class BusinessCardController extends Controller
             'industry' => null,
         ];
 
-        $encodedImages = array_map(fn ($path) => base64_encode(file_get_contents($path)), $images);
-        session()->forget(['analysis', 'analysis_submission_id', 'analysis_notion_result']);
         $analysisLock = Cache::lock(
             'openai-analysis:'.(string) $request->user()->getAuthIdentifier(),
             60
@@ -82,6 +83,26 @@ class BusinessCardController extends Controller
         }
 
         try {
+            if (! $this->clearAnalysis()) {
+                return back()->withErrors(['analyze' => '前の名刺の一時写真を削除できませんでした。入力内容をクリアしてから再度お試しください。']);
+            }
+            $photos = [];
+            $imageInputs = [];
+            foreach (['front', 'back'] as $side) {
+                $file = $request->file($side);
+                if (! $file) {
+                    continue;
+                }
+
+                $mime = $file->getMimeType();
+                $contents = $file->get();
+                $photos[$side] = ['mime' => $mime, 'contents' => $contents];
+                $imageInputs[] = [
+                    'type' => 'image_url',
+                    'image_url' => ['url' => 'data:'.$mime.';base64,'.base64_encode($contents)],
+                ];
+            }
+
             $response = Http::withHeaders([
                 'User-Agent' => $this->browserUserAgent,
             ])->withToken($apiKey)->post('https://api.openai.com/v1/chat/completions', [
@@ -90,18 +111,21 @@ class BusinessCardController extends Controller
                     ['role' => 'system', 'content' => 'Extract business card fields and answer in JSON.'],
                     ['role' => 'user', 'content' => [
                         ['type' => 'text', 'text' => $prompt],
-                        ...array_map(fn ($img) => ['type' => 'image_url', 'image_url' => ['url' => 'data:image/png;base64,'.$img]], $encodedImages),
+                        ...$imageInputs,
                     ]],
                 ],
                 'response_format' => ['type' => 'json_object'],
+            ]);
+            unset($imageInputs);
+        } catch (ConnectionException) {
+            return back()->withErrors([
+                'analyze' => 'OpenAIと通信できませんでした。しばらく待ってから再度解析してください。',
             ]);
         } finally {
             $analysisLock->release();
         }
 
         if (! $response->ok()) {
-            session()->forget(['analysis', 'analysis_submission_id', 'analysis_notion_result']);
-
             return back()->withErrors(['analyze' => $this->buildOpenAiErrorMessage($response)]);
         }
 
@@ -110,8 +134,6 @@ class BusinessCardController extends Controller
         $decoded = is_string($content) ? json_decode($content, true) : $content;
 
         if (! is_array($decoded)) {
-            session()->forget(['analysis', 'analysis_submission_id', 'analysis_notion_result']);
-
             return back()->withErrors(['analyze' => '解析結果の形式が不正です']);
         }
 
@@ -140,9 +162,15 @@ class BusinessCardController extends Controller
         $decoded = array_merge($decoded, $normalized);
         $analysis = array_merge($analysis, $decoded);
 
+        $submissionId = (string) Str::uuid();
+        if (! $this->photos->store($submissionId, $photos)) {
+            return back()->withErrors(['analyze' => '名刺の写真を一時保存できませんでした。もう一度解析してください。']);
+        }
+
         session()->put([
             'analysis' => $analysis,
-            'analysis_submission_id' => (string) Str::uuid(),
+            'analysis_submission_id' => $submissionId,
+            'analysis_photo_sides' => array_keys($photos),
         ]);
 
         return redirect()->route('dashboard')
@@ -150,8 +178,15 @@ class BusinessCardController extends Controller
             ->with('toast', 'analysis_complete');
     }
 
-    private function buildOpenAiErrorMessage($response): string
+    private function buildOpenAiErrorMessage(Response $response): string
     {
+        if ($response->status() === 401) {
+            // The upstream message may contain part of the API key.
+            return $response->json('error.code') === 'invalid_api_key'
+                ? 'OpenAIのAPIキーが無効です（401）。サーバーのAPIキーを更新してください。'
+                : 'OpenAIの認証に失敗しました（401）。サーバーの認証設定を確認してください。';
+        }
+
         if ($response->status() !== 429) {
             return '解析に失敗しました: '.$response->status();
         }
@@ -188,39 +223,29 @@ class BusinessCardController extends Controller
             return back()->withErrors(['notion' => '解析結果がありません']);
         }
 
-        $apiKey = config('services.notion.api_key');
         $dataSourceId = config('services.notion.data_source_id');
-        $notionVersion = config('services.notion.version');
-
-        if (blank($apiKey) || blank($dataSourceId) || blank($notionVersion)) {
+        if (blank($dataSourceId)) {
             throw ValidationException::withMessages([
                 'notion' => 'Notionの設定が不足しています',
             ]);
         }
+        $notion = $this->notionClient();
 
         $submissionId = session('analysis_submission_id');
-        if (! is_string($submissionId) || $submissionId === '') {
-            return back()->withErrors(['notion' => '解析結果が古いため、もう一度解析してください']);
+        if (! is_string($submissionId) || $submissionId === '' || $request->input('submission_id') !== $submissionId) {
+            return back()->withErrors(['notion' => '解析結果が更新されています。表示中の名刺と写真を確認してください。']);
         }
 
-        $notionResult = session('analysis_notion_result');
-        if (($notionResult['submission_id'] ?? null) === $submissionId) {
-            return $this->notionSuccessResponse($notionResult['url'] ?? null, $submissionId);
-        }
-
-        $cacheKey = 'notion-submission:'
-            .(string) $request->user()->getAuthIdentifier()
-            .':'.hash('sha256', $submissionId);
-        $submission = Cache::get($cacheKey);
-
-        if (($submission['status'] ?? null) === 'completed') {
-            return $this->notionSuccessResponse($submission['url'] ?? null, $submissionId);
+        $cacheKey = $this->submissionKey($request, $submissionId);
+        $submission = $this->existingResult($cacheKey, $submissionId);
+        if ($submission) {
+            return $this->notionResultResponse($submission, $submissionId);
         }
 
         if (! Cache::add($cacheKey, ['status' => 'processing'], now()->addMinutes(5))) {
-            $submission = Cache::get($cacheKey);
-            if (($submission['status'] ?? null) === 'completed') {
-                return $this->notionSuccessResponse($submission['url'] ?? null, $submissionId);
+            $submission = $this->existingResult($cacheKey, $submissionId);
+            if ($submission) {
+                return $this->notionResultResponse($submission, $submissionId);
             }
 
             return back()->withErrors(['notion' => 'Notionへの登録処理中です。しばらくお待ちください']);
@@ -257,16 +282,17 @@ class BusinessCardController extends Controller
             'phone_number_1' => ['name' => '電話番号1', 'type' => 'phone_number'],
             'phone_number_2' => ['name' => '電話番号2', 'type' => 'phone_number'],
             'industry' => ['name' => '業種', 'type' => 'rich_text'],
+            'photo' => ['name' => '写真', 'type' => 'files'],
         ];
 
         $mapping = array_replace_recursive(
             $defaultMapping,
-            json_decode(config('services.notion.property_mapping'), true) ?? []
+            json_decode(config('services.notion.property_mapping') ?? '{}', true) ?? []
         );
 
         $payloadProperties = [];
         foreach ($analysis as $key => $value) {
-            if (! isset($mapping[$key])) {
+            if ($key === 'photo' || ! isset($mapping[$key])) {
                 continue;
             }
 
@@ -281,52 +307,202 @@ class BusinessCardController extends Controller
             $payloadProperties[$name] = $this->mapNotionProperty($type, $value);
         }
 
-        $response = Http::withHeaders([
-            'Authorization' => 'Bearer '.$apiKey,
-            'Notion-Version' => $notionVersion,
-            'Content-Type' => 'application/json',
-            'User-Agent' => $this->browserUserAgent,
-        ])->post('https://api.notion.com/v1/pages', [
-            'parent' => [
-                'type' => 'data_source_id',
-                'data_source_id' => $dataSourceId,
-            ],
-            'properties' => $payloadProperties,
-        ]);
-
-        if (! $response->ok()) {
+        $photos = $this->photos->read($submissionId);
+        if (! $photos || array_keys($photos) !== session('analysis_photo_sides')) {
             Cache::forget($cacheKey);
+            session()->forget('analysis_photo_sides');
 
-            return back()->withErrors(['notion' => 'Notion登録に失敗しました: '.$response->body()]);
+            return back()->withErrors(['notion' => '名刺の写真が見つからないか、保存期限が切れました。もう一度解析してください。']);
+        }
+
+        $photoProperty = $mapping['photo']['name'];
+        $files = [];
+        foreach ($photos as $side => $photo) {
+            $file = $this->notionPhotos->upload($notion, $side, $photo);
+            if (! $file) {
+                Cache::forget($cacheKey);
+                $label = $side === 'front' ? '表面' : '裏面';
+
+                return back()->withErrors(['notion' => $label.'の写真をNotionに送信できませんでした。ページは作成されていません。もう一度登録してください。']);
+            }
+            $files[] = $file;
+        }
+        $payloadProperties[$photoProperty] = ['files' => $files];
+
+        try {
+            $response = $notion->post('pages', [
+                'parent' => [
+                    'type' => 'data_source_id',
+                    'data_source_id' => $dataSourceId,
+                ],
+                'properties' => $payloadProperties,
+            ]);
+        } catch (ConnectionException) {
+            // Creation may have succeeded. Keep the existing duplicate-submission lock.
+            return back()->withErrors(['notion' => '通信が途切れたため、登録結果を確認できません。再登録の前にNotionを確認してください。']);
+        }
+
+        if (! $response->successful()) {
+            Cache::forget($cacheKey);
+            $hint = match ($response->status()) {
+                400 => '入力内容と「'.$photoProperty.'」を含む登録先のプロパティ設定を確認してください。',
+                401, 403, 404 => 'Notionの接続設定と登録先のアクセス権限を確認してください。',
+                default => 'しばらく待ってから再度お試しください。',
+            };
+
+            return back()->withErrors(['notion' => 'Notionに登録できませんでした（HTTP '.$response->status().'）。'.$hint]);
         }
 
         $pageUrl = $response->json('url');
-        $pageUrl = is_string($pageUrl) && $pageUrl !== '' ? $pageUrl : null;
-        Cache::put($cacheKey, [
-            'status' => 'completed',
-            'url' => $pageUrl,
-        ], now()->addDay());
+        $verified = $this->notionPhotos->verified($response, $photoProperty, $files, $photos);
+        $result = [
+            'status' => $verified ? 'completed' : 'photos_pending',
+            'url' => is_string($pageUrl) && $pageUrl !== '' ? $pageUrl : null,
+            'photos_verified' => $verified,
+        ];
+        if (! $verified) {
+            $result['page_id'] = $response->json('id');
+            $result['photo_property'] = $photoProperty;
+            $result['files'] = $files;
+        }
+        Cache::put($cacheKey, $result, now()->addDay());
 
-        return $this->notionSuccessResponse($pageUrl, $submissionId);
+        return $this->notionResultResponse($result, $submissionId);
     }
 
-    private function notionSuccessResponse(?string $pageUrl, string $submissionId)
+    public function retryNotionPhotos(Request $request)
     {
-        session()->put('analysis_notion_result', [
-            'submission_id' => $submissionId,
-            'url' => $pageUrl,
+        $submissionId = session('analysis_submission_id');
+        if (! is_string($submissionId) || $submissionId === '' || $request->input('submission_id') !== $submissionId) {
+            return back()->withErrors(['notion' => '解析結果が更新されています。表示中の名刺を確認してください。']);
+        }
+
+        $cacheKey = $this->submissionKey($request, $submissionId);
+        $lock = Cache::lock($cacheKey.':photos', 300);
+        if (! $lock->get()) {
+            return back()->withErrors(['notion' => '写真の再送中です。しばらくお待ちください。']);
+        }
+
+        try {
+            // Never accept a page ID or property name from the browser.
+            $result = $this->existingResult($cacheKey, $submissionId);
+            if ($result['photos_verified'] ?? false) {
+                return $this->notionResultResponse($result, $submissionId);
+            }
+
+            if (($result['status'] ?? null) !== 'photos_pending' || ! is_string($result['page_id'] ?? null)
+                || blank($result['page_id']) || empty($result['files']) || empty($result['photo_property'])) {
+                return back()->withErrors(['notion' => '写真の再送先が見つかりません。登録済みのNotionページを確認してください。']);
+            }
+
+            $photos = $this->photos->read($submissionId);
+            if (! $photos || array_keys($photos) !== session('analysis_photo_sides') || count($photos) !== count($result['files'])) {
+                session()->forget('analysis_photo_sides');
+
+                return back()->withErrors(['notion' => '一時保存した写真が見つかりません。作成済みのNotionページに直接写真を追加してください。']);
+            }
+
+            $notion = $this->notionClient();
+            $files = $this->notionPhotos->prepareRetry($notion, $result, $photos);
+            if ($files) {
+                // A timeout may hide a partial update. Keep the new upload IDs for the next check.
+                $result['files'] = $files;
+                Cache::put($cacheKey, $result, now()->addDay());
+                session()->put('analysis_notion_result', ['submission_id' => $submissionId] + $result);
+
+                $property = $result['photo_property'];
+                $page = $notion->patch('pages/'.rawurlencode($result['page_id']), [
+                    'properties' => [$property => ['files' => $files]],
+                ]);
+                if (! $this->notionPhotos->verified($page, $property, $files, $photos)) {
+                    return back()->withErrors(['notion' => '写真の登録を確認できません。ページを確認し、必要なら写真を再送してください。']);
+                }
+            }
+
+            $result = ['status' => 'completed', 'url' => $result['url'], 'photos_verified' => true];
+            Cache::put($cacheKey, $result, now()->addDay());
+
+            return $this->notionResultResponse($result, $submissionId);
+        } catch (DomainException $exception) {
+            return back()->withErrors(['notion' => $exception->getMessage()]);
+        } catch (ConnectionException) {
+            return back()->withErrors(['notion' => 'Notionとの通信が途切れました。次の再送時に添付済みの写真を確認します。']);
+        } finally {
+            $lock->release();
+        }
+    }
+
+    private function notionClient(): PendingRequest
+    {
+        $apiKey = config('services.notion.api_key');
+        $version = config('services.notion.version');
+        if (blank($apiKey) || blank($version)) {
+            throw ValidationException::withMessages(['notion' => 'Notionの設定が不足しています']);
+        }
+
+        return Http::baseUrl('https://api.notion.com/v1')->withToken($apiKey)->withHeaders([
+            'Notion-Version' => $version,
+            'User-Agent' => $this->browserUserAgent,
         ]);
-
-        return back()->with('status', 'Notionへの登録が完了しました')
-            ->with('toast', 'notion_complete')
-            ->with('notion_url', $pageUrl);
     }
 
-    public function clear()
+    private function submissionKey(Request $request, string $submissionId): string
     {
-        session()->forget(['analysis', 'analysis_submission_id', 'analysis_notion_result']);
+        return 'notion-submission:'.$request->user()->getAuthIdentifier().':'.hash('sha256', $submissionId);
+    }
+
+    private function existingResult(string $cacheKey, string $submissionId): ?array
+    {
+        $cached = Cache::get($cacheKey);
+        if (in_array($cached['status'] ?? null, ['completed', 'photos_pending'], true)) {
+            return $cached;
+        }
+
+        $result = session('analysis_notion_result');
+
+        return ($result['submission_id'] ?? null) === $submissionId ? $result : null;
+    }
+
+    private function notionResultResponse(array $result, string $submissionId)
+    {
+        session()->put('analysis_notion_result', ['submission_id' => $submissionId] + $result);
+
+        $response = back()->with('notion_url', $result['url'] ?? null);
+        if (! ($result['photos_verified'] ?? false)) {
+            return $response->withErrors(['notion' => 'ページは作成されましたが、写真の登録を確認できません。Notionで写真を確認してください。']);
+        }
+
+        session()->forget('analysis_photo_sides');
+        if (! $this->photos->discard($submissionId)) {
+            return $response->withErrors(['clear' => '写真付きで登録しましたが、一時写真を削除できませんでした。「入力内容をクリア」で削除を再試行してください。']);
+        }
+
+        return $response->with('status', 'Notionへの登録が完了しました')
+            ->with('toast', 'notion_complete');
+    }
+
+    public function clear(Request $request)
+    {
+        if ($request->input('submission_id') !== session('analysis_submission_id')) {
+            return back()->withErrors(['clear' => '別の画面で解析結果が更新されたため、クリアしませんでした。表示中の名刺を確認してください。']);
+        }
+
+        if (! $this->clearAnalysis()) {
+            return back()->withErrors(['clear' => '名刺の一時写真を削除できませんでした。もう一度クリアしてください。']);
+        }
 
         return redirect()->route('dashboard')->with('status', '選択画像と解析結果をクリアしました');
+    }
+
+    private function clearAnalysis(): bool
+    {
+        if (! $this->photos->discard(session('analysis_submission_id'))) {
+            return false;
+        }
+
+        session()->forget(['analysis', 'analysis_submission_id', 'analysis_photo_sides', 'analysis_notion_result']);
+
+        return true;
     }
 
     private function mapNotionProperty(string $type, $value): array

@@ -45,7 +45,7 @@
                         <p class="field-hint" aria-live="polite">選択中: <span x-text="backFileName || 'なし'"></span></p>
                     </div>
                 </template>
-                <p class="field-hint">画像は保存せず、解析処理にのみ使用します。</p>
+                <p class="field-hint">JPG・PNG形式で、1枚につき4MBまで。解析した写真は暗号化して一時保存し、登録時にNotionへ添付します。</p>
                 <button type="submit" :disabled="!hasFiles || processing" class="primary block">解析する</button>
             </form>
         </article>
@@ -70,10 +70,14 @@
                         'industry' => '業種',
                     ];
                     $analysis = session('analysis');
+                    $photoLabels = array_map(fn ($side) => $side === 'front' ? '表面' : '裏面', session('analysis_photo_sides', []));
+                    $notionResult = session('analysis_notion_result');
+                    $pendingPhotos = ($notionResult['status'] ?? null) === 'photos_pending';
                 @endphp
                 @if($analysis)
                     <form method="POST" action="{{ route('cards.notion') }}" class="stack gap-sm" data-message="Notionへ登録中..." data-success="Notionへの登録が完了しました" @submit.prevent="submit($event)" x-data="{ ok: false }">
                         @csrf
+                        <input type="hidden" name="submission_id" value="{{ session('analysis_submission_id') }}">
                         <div class="grid grid-2">
                             @foreach($labels as $key => $label)
                                 @if(array_key_exists($key, $analysis))
@@ -82,6 +86,7 @@
                                             type="text"
                                             name="{{ $key }}"
                                             value="{{ old($key, $analysis[$key]) }}"
+                                            @readonly($notionResult)
                                             @if($key === 'address')
                                                 placeholder="例: 東京都千代田区1-1-1"
                                                 aria-describedby="address-hint"
@@ -96,12 +101,23 @@
                                 住所の入力は「都道府県」などを新字体で統一してください。
                             </p>
                         @endif
-                        <label class="confirm-label"><input type="checkbox" x-model="ok"> 内容を確認しました</label>
-                        <button type="submit" class="primary block" :disabled="!ok || processing">Notionに登録する</button>
-                        @if(session('notion_url'))
+                        @if($notionResult)
+                            <p class="field-hint">
+                                {{ ($notionResult['photos_verified'] ?? false) ? '写真付きでNotionに登録済みです。' : 'ページ作成済みです。Notionで写真を確認してください。' }}
+                            </p>
+                        @elseif($photoLabels)
+                            <p class="field-hint">
+                                添付する写真は{{ implode('・', $photoLabels) }}の{{ count($photoLabels) }}枚です。
+                            </p>
+                            <label class="confirm-label"><input type="checkbox" x-model="ok"> 内容を確認しました</label>
+                            <button type="submit" class="primary block" :disabled="!ok || processing">写真付きでNotionに登録する</button>
+                        @else
+                            <p class="field-hint">写真を添付するには、もう一度名刺を解析してください。</p>
+                        @endif
+                        @if(!empty($notionResult['url']))
                             <div>
                                 <a
-                                    href="{{ session('notion_url') }}"
+                                    href="{{ $notionResult['url'] }}"
                                     class="secondary"
                                     target="_blank"
                                     rel="noopener noreferrer"
@@ -111,6 +127,16 @@
                             </div>
                         @endif
                     </form>
+                    @if($pendingPhotos && $photoLabels && !empty($notionResult['page_id']))
+                        <form method="POST" action="{{ route('cards.notion.photos') }}" class="stack gap-sm" data-message="写真を再送中..." @submit.prevent="submit($event)">
+                            @csrf
+                            <input type="hidden" name="submission_id" value="{{ session('analysis_submission_id') }}">
+                            <p class="field-hint">作成済みのページを確認し、不足している写真だけを追加します。再解析・クリア・ログアウトで一時写真は削除されます。</p>
+                            <button type="submit" class="primary block" :disabled="processing">写真だけを再送する</button>
+                        </form>
+                    @elseif($pendingPhotos)
+                        <p class="field-hint">アプリから再送できないため、作成済みのNotionページに直接写真を追加してください。</p>
+                    @endif
                 @else
                     <div class="empty-state">名刺を解析すると、ここに確認項目が表示されます。</div>
                 @endif
@@ -119,6 +145,9 @@
         <div class="workflow-actions full-span">
             <form method="POST" action="{{ route('cards.clear') }}" data-message="" @submit.prevent="clearAll($event)">
                 @csrf
+                @if(session('analysis_submission_id'))
+                    <input type="hidden" name="submission_id" value="{{ session('analysis_submission_id') }}">
+                @endif
                 <button type="submit" class="button-link" :disabled="processing">入力内容をクリア</button>
             </form>
         </div>
@@ -276,6 +305,25 @@
             shouldAnimateMessage() {
                 return this.message !== this.successMessage;
             },
+            httpErrorMessage(response, form) {
+                switch (response.status) {
+                    case 401:
+                    case 419:
+                        return 'ログインの有効期限が切れました。ページを再読み込みしてログインし直してください。';
+                    case 409:
+                        return '別の処理が進行中です。処理の完了後にもう一度お試しください。';
+                    case 413:
+                        return '送信するデータが大きすぎます。画像のサイズを小さくしてください。';
+                    case 422:
+                        return form.hasAttribute('data-upload-form')
+                            ? '画像を読み込めませんでした。1枚4MB以内のJPGまたはPNGを選択してください。'
+                            : '入力内容を確認してください。';
+                    case 429:
+                        return '操作回数の上限に達しました。しばらく待ってから再度お試しください。';
+                    default:
+                        return `サーバーで処理に失敗しました（HTTP ${response.status}）。`;
+                }
+            },
             async clearAll(event) {
                 if (this.processing) return;
                 this.clearForm();
@@ -300,7 +348,8 @@
                     });
 
                     if (!response.ok) {
-                        throw new Error(`HTTP ${response.status}`);
+                        alert(this.httpErrorMessage(response, event.target));
+                        return;
                     }
 
                     const contentType = response.headers.get('content-type') || '';
@@ -325,7 +374,7 @@
                     window.location.reload();
                 } catch (e) {
                     if (e.name === 'AbortError') return;
-                    alert('通信に失敗しました');
+                    alert('通信に失敗しました。ネットワーク接続を確認してください。');
                 } finally {
                     this.processing = false;
                     this.showOverlay = true;

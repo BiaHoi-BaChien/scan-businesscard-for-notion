@@ -3,11 +3,13 @@
 namespace Tests\Feature;
 
 use App\Models\User;
+use App\Services\PendingCardPhotos;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Session;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Testing\TestResponse;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\Support\VirtualPasskey;
@@ -42,6 +44,25 @@ class PasswordResetSessionTest extends TestCase
         Auth::forgetGuards();
         $this->getJson(route('dashboard'))->assertUnauthorized();
         $this->assertGuest();
+    }
+
+    public function test_forced_logout_deletes_the_pending_photos_of_only_the_invalidated_session(): void
+    {
+        Storage::fake('local');
+        $this->login('password');
+        $photos = app(PendingCardPhotos::class);
+        foreach (['current', 'other'] as $id) {
+            $this->assertTrue($photos->store($id, ['front' => ['mime' => 'image/png', 'contents' => 'test']]));
+        }
+        $this->withSession(['analysis_submission_id' => 'current']);
+
+        $this->resetPassword();
+        Auth::forgetGuards();
+        $this->get(route('dashboard'))->assertRedirect(route('login.form'))
+            ->assertSessionMissing('analysis_submission_id');
+        $this->assertGuest();
+        $this->assertNull($photos->read('current'));
+        $this->assertNotNull($photos->read('other'));
     }
 
     #[DataProvider('loginMethods')]

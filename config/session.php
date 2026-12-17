@@ -4,6 +4,11 @@ use Illuminate\Support\Str;
 
 return [
     'driver' => env('SESSION_DRIVER', 'file'),
+    // Serialize the entire read/modify/save cycle, including logout and read-only web requests.
+    // The lease covers both sides' uploads, attachment checks and the final Notion update.
+    'block' => true,
+    'block_lock_seconds' => 300,
+    'block_wait_seconds' => 60,
     'lifetime' => env('SESSION_LIFETIME', 120),
     'expire_on_close' => false,
     'encrypt' => false,

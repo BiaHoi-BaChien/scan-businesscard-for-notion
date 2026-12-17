@@ -2,7 +2,10 @@
 
 namespace App\Providers;
 
+use App\Services\PendingCardPhotos;
+use Illuminate\Auth\Events\CurrentDeviceLogout;
 use Illuminate\Auth\Events\Login;
+use Illuminate\Auth\Events\Logout;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -27,6 +30,11 @@ class AppServiceProvider extends ServiceProvider
                 'password_hash_'.$event->guard,
                 Auth::guard($event->guard)->hashPasswordForCookie($event->user->getAuthPassword())
             );
+        });
+
+        Event::listen([Logout::class, CurrentDeviceLogout::class], function (): void {
+            // Both events run before the session is flushed. Cleanup must never prevent logout.
+            rescue(fn () => app(PendingCardPhotos::class)->discard(session('analysis_submission_id')));
         });
 
         RateLimiter::for('login', function (Request $request) {
