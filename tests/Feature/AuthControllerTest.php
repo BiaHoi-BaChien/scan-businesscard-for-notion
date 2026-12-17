@@ -75,6 +75,19 @@ class AuthControllerTest extends TestCase
             ->assertSeeInOrder(['メインナビゲーション', 'ログアウト', '</header>', '<main'], false);
     }
 
+    public function test_login_and_authenticated_dashboard_deny_framing(): void
+    {
+        $login = $this->get(route('login.form'));
+        $user = User::create(['username' => 'test-user', 'password' => Hash::make('password')]);
+        $dashboard = $this->actingAs($user)->get(route('dashboard'));
+
+        foreach ([$login, $dashboard] as $response) {
+            $response->assertOk()
+                ->assertHeader('Content-Security-Policy', "frame-ancestors 'none'")
+                ->assertHeader('X-Frame-Options', 'DENY');
+        }
+    }
+
     public function test_login_is_rate_limited_by_username_and_ip(): void
     {
         $user = User::create([
