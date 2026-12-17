@@ -3,11 +3,13 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build"
+    "build": "vite build",
+    "test:photos": "node --test tests/Browser/cardUploader.test.js"
   },
   "devDependencies": {
     "alpinejs": "^3.13.5",
     "laravel-vite-plugin": "^3.0.1",
+    "playwright-core": "^1.65.2",
     "vite": "^8.4.4"
   }
 }

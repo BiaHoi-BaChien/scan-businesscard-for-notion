@@ -1,52 +1,50 @@
 <x-layouts.app>
-    <section class="workflow-grid" x-data="Object.assign(deviceState(), cardUploader(false), processor())" x-init="initDeviceState(); scrollToResultsIfNeeded(@json(!is_null(session('analysis'))))">
+    <section class="workflow-grid" x-data="Object.assign(deviceState(), cardUploader(), processor())" x-init="initDeviceState(); scrollToResultsIfNeeded(@json(!is_null(session('analysis'))))">
         <article class="panel">
             <header class="panel-header">
                 <div>
                     <h2>名刺アップロード</h2>
-                    <p>表裏最大2枚。PCではドラッグ＆ドロップも利用できます。</p>
+                    <p>表面・裏面のどちらか1枚から解析できます。プレビューの向きでNotionに添付します。</p>
                 </div>
             </header>
             <form method="POST" action="{{ route('cards.analyze') }}" enctype="multipart/form-data" class="stack gap-sm" @submit.prevent="submit($event)" data-message="解析中..." data-success="解析が完了しました" data-upload-form>
                 @csrf
-                <template x-if="!isMobile">
-                    <label class="dropzone" @dragover.prevent @drop.prevent="handleDrop($event)">
-                        ここにファイルをドロップ（表面推奨）、またはクリックして選択
-                        <input type="file" name="front" accept="image/*" capture="environment" @change="updateLabel($event)">
-                    </label>
-                </template>
-                <template x-if="isMobile">
-                    <div class="stack gap-sm">
-                        <div class="field-label">表面の画像を選択</div>
-                        <div class="grid grid-2 mobile-actions">
-                            <button type="button" class="secondary" @click="openMobilePicker('frontInput', false)">ギャラリーから選択</button>
-                            <button type="button" class="secondary" @click="openMobilePicker('frontInput', true)">カメラで撮影</button>
+                @foreach(['front' => '表面', 'back' => '裏面'] as $side => $label)
+                    <fieldset class="photo-field" aria-label="{{ $label }}"
+                              @dragover.prevent @drop.prevent="selectPhoto('{{ $side }}', $event.dataTransfer.files[0])">
+                        <div class="photo-heading">
+                            <span class="field-label">{{ $label }}</span>
+                            <span class="field-hint photo-name" aria-live="polite" x-text="photos.{{ $side }}?.name"></span>
+                            <button type="button" class="button-link" x-cloak x-show="photos.{{ $side }}"
+                                    :disabled="processing" @click="removePhoto('{{ $side }}')">選択を解除</button>
                         </div>
-                        <input type="file" x-ref="frontInput" name="front" accept="image/*" @change="updateLabel($event)" class="visually-hidden">
-                        <p class="field-hint" aria-live="polite">選択中: <span x-text="frontFileName || 'なし'"></span></p>
-                    </div>
-                </template>
-                <template x-if="!isMobile">
-                    <div class="grid grid-2 align-center">
-                        <div class="muted">裏面</div>
-                        <label class="file-label">ファイルを選択
-                            <input type="file" name="back" accept="image/*" capture="environment" @change="updateLabel($event)">
-                        </label>
-                    </div>
-                </template>
-                <template x-if="isMobile">
-                    <div class="stack gap-sm">
-                        <div class="field-label">裏面（任意）</div>
-                        <div class="grid grid-2 mobile-actions">
-                            <button type="button" class="secondary" @click="openMobilePicker('backInput', false)">ギャラリーから選択</button>
-                            <button type="button" class="secondary" @click="openMobilePicker('backInput', true)">カメラで撮影</button>
+                        <input type="file" name="{{ $side }}" x-ref="{{ $side }}Input" accept="image/*" hidden
+                               @change="selectPhoto('{{ $side }}', $event.target.files[0])">
+                        <button type="button" class="dropzone" x-show="!isMobile" :disabled="processing"
+                                @click="openPicker('{{ $side }}')">画像をドロップ、またはファイルを選択</button>
+                        <div class="photo-actions mobile-actions" x-cloak x-show="isMobile">
+                            <button type="button" :disabled="processing" @click="openPicker('{{ $side }}')">ギャラリーから選択</button>
+                            <button type="button" :disabled="processing" @click="openPicker('{{ $side }}', true)">カメラで撮影</button>
                         </div>
-                        <input type="file" x-ref="backInput" name="back" accept="image/*" @change="updateLabel($event)" class="visually-hidden">
-                        <p class="field-hint" aria-live="polite">選択中: <span x-text="backFileName || 'なし'"></span></p>
-                    </div>
-                </template>
+                        <p class="field-hint" role="status" x-cloak x-show="photos.{{ $side }} && !photos.{{ $side }}.image"
+                           :class="{ 'is-error': photos.{{ $side }}?.error }" x-text="photos.{{ $side }}?.error || '読み込み中…'"></p>
+                        <div class="photo-preview" x-cloak x-show="photos.{{ $side }}?.image">
+                            <canvas x-ref="{{ $side }}Preview" role="img" aria-label="{{ $label }}のプレビュー"></canvas>
+                            <div class="photo-actions">
+                                @foreach([-1 => '左', 1 => '右'] as $direction => $text)
+                                    <button type="button" :disabled="processing" @click="rotatePhoto('{{ $side }}', {{ $direction }})">
+                                        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                            <path d="M3 11a9 9 0 1 1 2.2 7M3 4v7h7"/>
+                                        </svg>
+                                        {{ $text }}に90°回転
+                                    </button>
+                                @endforeach
+                            </div>
+                        </div>
+                    </fieldset>
+                @endforeach
                 <p class="field-hint">JPG・PNG形式で、1枚につき4MBまで。解析した写真は暗号化して一時保存し、登録時にNotionへ添付します。</p>
-                <button type="submit" :disabled="!hasFiles || processing" class="primary block">解析する</button>
+                <button type="submit" :disabled="!canAnalyze() || processing" class="primary block">解析する</button>
             </form>
         </article>
         <article class="panel" id="analysis-results">
@@ -70,12 +68,13 @@
                         'industry' => '業種',
                     ];
                     $analysis = session('analysis');
+                    $exchangeDate = old('exchange_date', $analysis['exchange_date'] ?? null);
                     $photoLabels = array_map(fn ($side) => $side === 'front' ? '表面' : '裏面', session('analysis_photo_sides', []));
                     $notionResult = session('analysis_notion_result');
                     $pendingPhotos = ($notionResult['status'] ?? null) === 'photos_pending';
                 @endphp
                 @if($analysis)
-                    <form method="POST" action="{{ route('cards.notion') }}" class="stack gap-sm" data-message="Notionへ登録中..." data-success="Notionへの登録が完了しました" @submit.prevent="submit($event)" x-data="{ ok: false }">
+                    <form method="POST" action="{{ route('cards.notion') }}" class="stack gap-sm" data-message="Notionへ登録中..." data-success="Notionへの登録が完了しました" @submit.prevent="!hasSelection() && submit($event)" x-data="{ ok: false }">
                         @csrf
                         <input type="hidden" name="submission_id" value="{{ session('analysis_submission_id') }}">
                         <div class="grid grid-2">
@@ -95,6 +94,19 @@
                                     </label>
                                 @endif
                             @endforeach
+                            <label class="field-label">名刺交換日
+                                <input
+                                    type="date"
+                                    name="exchange_date"
+                                    @if(!$notionResult && !array_key_exists('exchange_date', $analysis) && $exchangeDate === null)
+                                        value="{{ today()->toDateString() }}"
+                                        x-init="$el.value = localToday()"
+                                    @else
+                                        value="{{ is_string($exchangeDate) ? $exchangeDate : '' }}"
+                                    @endif
+                                    @readonly($notionResult)
+                                >
+                            </label>
                         </div>
                         @if(array_key_exists('address', $analysis))
                             <p class="field-hint" id="address-hint">
@@ -106,11 +118,14 @@
                                 {{ ($notionResult['photos_verified'] ?? false) ? '写真付きでNotionに登録済みです。' : 'ページ作成済みです。Notionで写真を確認してください。' }}
                             </p>
                         @elseif($photoLabels)
-                            <p class="field-hint">
+                            <p class="field-hint" x-show="!hasSelection()">
                                 添付する写真は{{ implode('・', $photoLabels) }}の{{ count($photoLabels) }}枚です。
                             </p>
+                            <p class="field-hint" role="status" x-cloak x-show="hasSelection()">
+                                新しい写真を選択中です。「解析する」を押すか、前の解析結果を登録する場合は新しい写真の選択を解除してください。
+                            </p>
                             <label class="confirm-label"><input type="checkbox" x-model="ok"> 内容を確認しました</label>
-                            <button type="submit" class="primary block" :disabled="!ok || processing">写真付きでNotionに登録する</button>
+                            <button type="submit" class="primary block" :disabled="!ok || processing || hasSelection()">写真付きでNotionに登録する</button>
                         @else
                             <p class="field-hint">写真を添付するには、もう一度名刺を解析してください。</p>
                         @endif
@@ -128,11 +143,12 @@
                         @endif
                     </form>
                     @if($pendingPhotos && $photoLabels && !empty($notionResult['page_id']))
-                        <form method="POST" action="{{ route('cards.notion.photos') }}" class="stack gap-sm" data-message="写真を再送中..." @submit.prevent="submit($event)">
+                        <form method="POST" action="{{ route('cards.notion.photos') }}" class="stack gap-sm" data-message="写真を再送中..." @submit.prevent="!hasSelection() && submit($event)">
                             @csrf
                             <input type="hidden" name="submission_id" value="{{ session('analysis_submission_id') }}">
                             <p class="field-hint">作成済みのページを確認し、不足している写真だけを追加します。再解析・クリア・ログアウトで一時写真は削除されます。</p>
-                            <button type="submit" class="primary block" :disabled="processing">写真だけを再送する</button>
+                            <p class="field-hint" role="status" x-cloak x-show="hasSelection()">再送には前回解析した写真を使います。新しい写真の選択を解除してください。</p>
+                            <button type="submit" class="primary block" :disabled="processing || hasSelection()">写真だけを再送する</button>
                         </form>
                     @elseif($pendingPhotos)
                         <p class="field-hint">アプリから再送できないため、作成済みのNotionページに直接写真を追加してください。</p>
@@ -212,6 +228,12 @@
     function deviceState() {
         return {
             isMobile: false,
+            localToday() {
+                const now = new Date();
+                const month = String(now.getMonth() + 1).padStart(2, '0');
+                const day = String(now.getDate()).padStart(2, '0');
+                return `${now.getFullYear()}-${month}-${day}`;
+            },
             initDeviceState() {
                 const mediaQuery = window.matchMedia('(max-width: 768px)');
                 const syncDeviceFlag = () => {
@@ -228,62 +250,6 @@
                 requestAnimationFrame(() => target.scrollIntoView({ behavior: 'smooth', block: 'start' }));
             },
         };
-    }
-
-    function cardUploader(initialHasFiles = false) {
-        return {
-            processing: false,
-            hasFiles: initialHasFiles,
-            frontFileName: '',
-            backFileName: '',
-            clearForm() {
-                document.querySelectorAll('input[type=file]').forEach(el => el.value = '');
-                this.hasFiles = false;
-                this.frontFileName = '';
-                this.backFileName = '';
-            },
-            openMobilePicker(refName, useCamera = false) {
-                const input = this.$refs?.[refName];
-                if (!input || this.processing) return;
-
-                if (useCamera) {
-                    input.setAttribute('capture', 'environment');
-                } else {
-                    input.removeAttribute('capture');
-                }
-
-                input.click();
-            },
-            handleDrop(e) {
-                const files = e.dataTransfer.files;
-                if (files.length > 0) {
-                    const front = document.querySelector('input[name="front"]');
-                    front.files = files;
-                    this.frontFileName = files[0]?.name || '';
-                    this.updateHasFiles();
-                }
-            },
-            updateLabel(event) {
-                const target = event?.target;
-                const selectedFile = target?.files?.[0]?.name || '';
-
-                if (target?.name === 'front') {
-                    this.frontFileName = selectedFile;
-                }
-
-                if (target?.name === 'back') {
-                    this.backFileName = selectedFile;
-                }
-
-                this.updateHasFiles();
-            },
-            updateHasFiles() {
-                const uploadForm = document.querySelector('form[data-upload-form]');
-                if (uploadForm) {
-                    this.hasFiles = Array.from(uploadForm.querySelectorAll('input[type=file]')).some(input => input.files.length > 0);
-                }
-            }
-        }
     }
 
     function processor() {
@@ -330,21 +296,24 @@
                 await this.submit(event, { overlay: false });
             },
             async submit(event, opts = {}) {
-                if (this.processing) return;
+                const uploading = event.target.hasAttribute('data-upload-form');
+                if (this.processing || (uploading && !this.canAnalyze())) return;
                 this.showOverlay = opts.overlay !== false;
                 this.processing = true;
                 this.setMessage(this.showOverlay ? (event.target.dataset.message || '処理中...') : '');
-                this.controller = new AbortController();
+                const controller = new AbortController();
+                this.controller = controller;
                 let successHandled = false;
 
                 try {
                     const formData = new FormData(event.target);
+                    if (uploading && !(await this.appendPhotos(formData, controller.signal))) return;
 
                     const response = await fetch(event.target.action, {
                         method: event.target.method,
                         body: formData,
                         headers: { 'X-Requested-With': 'XMLHttpRequest' },
-                        signal: this.controller.signal,
+                        signal: controller.signal,
                     });
 
                     if (!response.ok) {
@@ -357,6 +326,7 @@
                     if (contentType.includes('text/html')) {
                         const html = await response.text();
                         successHandled = true;
+                        if (uploading) this.clearForm();
                         document.open();
                         document.write(html);
                         document.close();
@@ -376,9 +346,11 @@
                     if (e.name === 'AbortError') return;
                     alert('通信に失敗しました。ネットワーク接続を確認してください。');
                 } finally {
-                    this.processing = false;
-                    this.showOverlay = true;
-                    if (!successHandled) this.setMessage('');
+                    if (this.controller === controller) {
+                        this.processing = false;
+                        this.showOverlay = true;
+                        if (!successHandled) this.setMessage('');
+                    }
                 }
             },
             cancel() {
@@ -392,7 +364,7 @@
         }
     }
 
-    const passkeyRegistration = (() => {
+    (() => {
         const base64URLToBuffer = (value) => {
             const normalized = value.replace(/-/g, '+').replace(/_/g, '/');
             const padded = normalized.padEnd(normalized.length + (4 - (normalized.length % 4)) % 4, '=');
@@ -492,8 +464,6 @@
             }
         };
 
-        return { register };
+        document.querySelector('[data-passkey-register]')?.addEventListener('click', register);
     })();
-
-    document.querySelector('[data-passkey-register]')?.addEventListener('click', () => passkeyRegistration.register());
 </script>

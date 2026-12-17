@@ -81,6 +81,7 @@ class BusinessCardControllerTest extends TestCase
                         'content' => json_encode([
                             '名前' => '山田 太郎',
                             '役職' => 'CTO',
+                            'exchange_date' => '2000-01-01',
                         ]),
                     ],
                 ]],
@@ -95,6 +96,7 @@ class BusinessCardControllerTest extends TestCase
 
         $this->assertSame('山田 太郎', session('analysis.name'));
         $this->assertSame('CTO', session('analysis.job_title'));
+        $response->assertSessionMissing('analysis.exchange_date');
 
         Http::assertSent(fn ($request) => $request->url() === 'https://api.openai.com/v1/chat/completions'
             && $request['model'] === 'test-vision-model');
@@ -623,6 +625,59 @@ class BusinessCardControllerTest extends TestCase
         Http::assertSentCount(3);
     }
 
+    public function test_exchange_date_defaults_to_today_even_when_the_form_omits_it(): void
+    {
+        $this->freezeTime();
+        $this->fakeNotion();
+        $today = today()->toDateString();
+
+        $this->actingAs($this->createUser())->withSession($this->analysisSession())
+            ->get(route('dashboard'))->assertOk()->assertSeeInOrder([
+                '名刺交換日', 'type="date"', 'name="exchange_date"', 'value="'.$today.'"',
+            ], false);
+
+        $this->post(route('cards.notion'), ['submission_id' => 'submission-123'])
+            ->assertSessionHasNoErrors()
+            ->assertSessionHas('analysis.exchange_date', $today);
+        Http::assertSent(fn ($r) => $r->url() === 'https://api.notion.com/v1/pages'
+            && $r['properties']['名刺交換した日'] === ['date' => ['start' => $today]]);
+    }
+
+    public function test_invalid_exchange_date_can_be_corrected_before_uploading_photos(): void
+    {
+        $this->fakeNotion();
+        $this->actingAs($this->createUser())->withSession($this->analysisSession())->from(route('dashboard'));
+        $input = ['submission_id' => 'submission-123'];
+
+        foreach (['2025-02-29', '2024-02-29T12:00:00Z'] as $invalid) {
+            $this->post(route('cards.notion'), $input + ['exchange_date' => $invalid])
+                ->assertSessionHasErrors('exchange_date');
+        }
+        Http::assertNothingSent();
+
+        $this->post(route('cards.notion'), $input + ['exchange_date' => '2024-02-29'])
+            ->assertSessionHasNoErrors();
+        Http::assertSent(fn ($r) => $r->url() === 'https://api.notion.com/v1/pages'
+            && $r['properties']['名刺交換した日'] === ['date' => ['start' => '2024-02-29']]);
+        $this->get(route('dashboard'))->assertSeeInOrder([
+            'name="exchange_date"', 'value="2024-02-29"', 'readonly',
+        ], false);
+    }
+
+    public function test_clearing_the_exchange_date_leaves_it_empty_in_notion_and_on_screen(): void
+    {
+        $this->fakeNotion();
+        $this->actingAs($this->createUser())->withSession($this->analysisSession())
+            ->post(route('cards.notion'), ['submission_id' => 'submission-123', 'exchange_date' => ''])
+            ->assertSessionHasNoErrors();
+
+        Http::assertSent(fn ($r) => $r->url() === 'https://api.notion.com/v1/pages'
+            && $r['properties']['名刺交換した日'] === ['date' => null]);
+        $this->get(route('dashboard'))->assertSeeInOrder([
+            'name="exchange_date"', 'value=""', 'readonly',
+        ], false);
+    }
+
     public function test_push_to_notion_builds_properties_from_analysis_and_skips_unmapped_fields(): void
     {
         $user = $this->createUser();
@@ -711,6 +766,7 @@ class BusinessCardControllerTest extends TestCase
     public function test_push_to_notion_can_retry_after_an_explicit_api_failure(): void
     {
         $user = $this->createUser();
+        config(['services.notion.property_mapping' => '{"exchange_date":{"name":"交換日"}}']);
 
         $this->fakeNotion(failFirstPage: true);
 
@@ -718,14 +774,22 @@ class BusinessCardControllerTest extends TestCase
 
         $this->actingAs($user)
             ->withSession($session)
-            ->post(route('cards.notion'), ['submission_id' => 'submission-123'])
+            ->post(route('cards.notion'), ['submission_id' => 'submission-123', 'exchange_date' => '2025-12-31'])
             ->assertSessionHasErrors('notion');
+        $this->get(route('dashboard'))->assertSeeInOrder(['name="exchange_date"', 'value="2025-12-31"'], false)
+            ->assertDontSee('x-init="$el.value = localToday()"', false);
 
         $this->actingAs($user)
             ->post(route('cards.notion'), ['submission_id' => 'submission-123'])
             ->assertSessionHas('notion_url', 'https://www.notion.so/page_123');
 
         Http::assertSentCount(6);
+        $pages = Http::recorded(fn ($r) => $r->url() === 'https://api.notion.com/v1/pages');
+        $this->assertCount(2, $pages);
+        foreach ($pages as [$request]) {
+            $this->assertSame(['date' => ['start' => '2025-12-31']], $request['properties']['交換日']);
+            $this->assertArrayNotHasKey('名刺交換した日', $request['properties']);
+        }
     }
 
     public function test_push_to_notion_rate_limit_prevents_unbounded_page_creation(): void

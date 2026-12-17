@@ -57,7 +57,7 @@
         @media (min-width: 768px) { .grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
         .muted { color: var(--muted); }
         .workflow-grid { display: grid; min-width: 0; align-items: start; gap: 1rem; grid-template-columns: 1fr; }
-        @media (min-width: 960px) { .workflow-grid { grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr); } }
+        @media (min-width: 1024px) { .workflow-grid { grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr); } }
         .full-span { grid-column: 1 / -1; }
         .panel { min-width: 0; margin: 0; padding: 1.25rem; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); box-shadow: none; }
         .panel-header { margin: -1.25rem -1.25rem 1.15rem; padding: 1rem 1.25rem; border-bottom: 1px solid var(--border); border-radius: 8px 8px 0 0; background: var(--surface-subtle); }
@@ -66,12 +66,22 @@
         .stack { display: grid; }
         .stack.gap-sm { gap: 0.65rem; }
         .block { width: 100%; }
-        .dropzone { display: grid; gap: 0.75rem; padding: 1.25rem; border: 2px dashed var(--border-strong); border-radius: 6px; background: var(--surface-subtle); color: var(--text); cursor: pointer; text-align: center; transition: border-color 0.15s ease, background 0.15s ease; }
+        [x-cloak] { display: none !important; }
+        .photo-field, .photo-preview { display: grid; min-width: 0; gap: 0.5rem; }
+        .photo-field { margin: 0; padding: 0; border: 0; }
+        .photo-field + .photo-field { padding-top: 0.65rem; border-top: 1px solid var(--border); }
+        .photo-heading { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 0.5rem; align-items: center; }
+        .photo-heading .button-link { padding-inline: 0.25rem; font-size: 0.8rem; }
+        .photo-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+        .photo-field .is-error { color: var(--danger); }
+        .dropzone { margin: 0; padding: 0.85rem 0.5rem; border: 2px dashed var(--border-strong); background: var(--surface-subtle); color: var(--text); font-size: 0.85rem; }
         .dropzone:hover { border-color: var(--primary); background: var(--primary-soft); }
-        .file-label { display: inline-flex; align-items: center; justify-content: center; gap: 0.35rem; margin: 0; padding: 0.55rem 0.9rem; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--surface); color: var(--text); cursor: pointer; transition: background 0.15s ease; }
-        .file-label:hover { background: var(--surface-subtle); }
-        .file-label input[type=file] { display: none; }
-        .visually-hidden { position: absolute !important; width: 1px !important; max-width: 1px !important; height: 1px !important; padding: 0 !important; margin: -1px !important; overflow: hidden; clip: rect(0, 0, 0, 0); clip-path: inset(50%); white-space: nowrap; border: 0 !important; }
+        .photo-preview canvas { display: block; width: 100%; aspect-ratio: 3 / 2; max-height: min(18rem, 42vh); object-fit: contain; background: var(--surface-subtle); border: 1px solid var(--border); border-radius: 6px; }
+        .photo-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.5rem; }
+        .mobile-actions { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); }
+        .photo-actions button { display: flex; align-items: center; justify-content: center; gap: 0.3rem; margin: 0; padding: 0.4rem 0.2rem; border-color: var(--border-strong); background: var(--surface); color: var(--primary); font-size: 0.82rem; }
+        .photo-actions button:hover { background: var(--primary-soft); border-color: var(--primary); }
+        .photo-actions button:last-child svg { transform: scaleX(-1); }
         .align-center { align-items: center; }
         .field-label { color: var(--text); font-size: 0.875rem; font-weight: 600; }
         .field-label input { margin-top: 0.35rem; font-weight: 400; }
@@ -127,7 +137,6 @@
             .panel { padding: 1rem; }
             .panel-header { margin: -1rem -1rem 1rem; padding: 0.85rem 1rem; }
             .grid-2 { grid-template-columns: minmax(0, 1fr); }
-            .mobile-actions { grid-template-columns: minmax(0, 1fr); }
             .security-section { margin-top: 1.5rem; }
             .passkey-item { align-items: stretch; flex-direction: column; }
             .passkey-item form, .passkey-item .danger-button { width: 100%; }
