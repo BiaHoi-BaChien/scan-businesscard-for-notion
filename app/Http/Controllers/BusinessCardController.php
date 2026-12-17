@@ -161,6 +161,8 @@ class BusinessCardController extends Controller
 
         $decoded = array_merge($decoded, $normalized);
         $analysis = array_merge($analysis, $decoded);
+        // The exchange date comes from the confirmation form, never from the card.
+        unset($analysis['exchange_date']);
 
         $submissionId = (string) Str::uuid();
         if (! $this->photos->store($submissionId, $photos)) {
@@ -242,6 +244,12 @@ class BusinessCardController extends Controller
             return $this->notionResultResponse($submission, $submissionId);
         }
 
+        $request->validate([
+            'exchange_date' => ['nullable', 'date_format:Y-m-d'],
+        ], [
+            'exchange_date.date_format' => '名刺交換日には正しい日付を入力してください。',
+        ]);
+
         if (! Cache::add($cacheKey, ['status' => 'processing'], now()->addMinutes(5))) {
             $submission = $this->existingResult($cacheKey, $submissionId);
             if ($submission) {
@@ -251,6 +259,7 @@ class BusinessCardController extends Controller
             return back()->withErrors(['notion' => 'Notionへの登録処理中です。しばらくお待ちください']);
         }
 
+        $analysis += ['exchange_date' => today()->toDateString()];
         $fields = [
             'name',
             'job_title',
@@ -261,6 +270,7 @@ class BusinessCardController extends Controller
             'phone_number_1',
             'phone_number_2',
             'industry',
+            'exchange_date',
         ];
 
         $inputOverrides = $request->only($fields);
@@ -282,6 +292,7 @@ class BusinessCardController extends Controller
             'phone_number_1' => ['name' => '電話番号1', 'type' => 'phone_number'],
             'phone_number_2' => ['name' => '電話番号2', 'type' => 'phone_number'],
             'industry' => ['name' => '業種', 'type' => 'rich_text'],
+            'exchange_date' => ['name' => '名刺交換した日', 'type' => 'date'],
             'photo' => ['name' => '写真', 'type' => 'files'],
         ];
 
@@ -517,6 +528,7 @@ class BusinessCardController extends Controller
             'url' => ['url' => $value ?: null],
             'email' => ['email' => $value ?: null],
             'phone_number' => ['phone_number' => $value ?: null],
+            'date' => ['date' => $valueIsEmpty ? null : ['start' => $value]],
             default => ['rich_text' => [['text' => ['content' => (string) ($value ?? '')]]]],
         };
     }
