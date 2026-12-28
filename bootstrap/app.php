@@ -1,15 +1,12 @@
 <?php
 
-use App\Http\Middleware\AdminOnly;
-use App\Http\Middleware\Authenticate;
 use App\Http\Middleware\AuthenticateSession;
-use App\Http\Middleware\EncryptCookies;
 use App\Http\Middleware\PreventFraming;
 use App\Http\Middleware\PreventSearchIndexing;
-use App\Http\Middleware\RedirectIfAuthenticated;
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Cookie\Middleware\AddQueuedCookiesToResponse;
+use Illuminate\Cookie\Middleware\EncryptCookies;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
@@ -39,11 +36,10 @@ return Application::configure(basePath: dirname(__DIR__))
             SubstituteBindings::class,
         ]);
 
-        $middleware->alias([
-            'auth' => Authenticate::class,
-            'guest' => RedirectIfAuthenticated::class,
-            'admin' => AdminOnly::class,
-        ]);
+        $middleware->redirectTo(
+            guests: fn () => route('login.form'),
+            users: fn () => route('dashboard'),
+        );
     })
     ->withExceptions(function (Exceptions $exceptions) {
         $exceptions->render(function (LockTimeoutException $exception, Request $request) {

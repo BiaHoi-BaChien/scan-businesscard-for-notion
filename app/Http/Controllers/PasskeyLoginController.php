@@ -20,17 +20,7 @@ class PasskeyLoginController extends Controller
             'origin_hint' => 'nullable|string',
         ]);
 
-        $logContext = [
-            'action' => 'passkey.options.start',
-            'username' => $data['username'],
-            'user_id' => null,
-            'session_id' => $request->session()->getId(),
-            'user_agent' => $request->userAgent(),
-            'has_navigator_credentials' => $request->boolean('has_navigator_credentials'),
-            'referer' => $request->headers->get('referer'),
-            'origin_hint' => $data['origin_hint'] ?? null,
-        ];
-
+        $logContext = $this->logContext($request, $data, 'passkey.options.start');
         Log::info('Passkey authentication options request started', $logContext);
 
         try {
@@ -59,17 +49,7 @@ class PasskeyLoginController extends Controller
 
         $user = User::where('username', $data['username'])->first();
 
-        $logContext = [
-            'action' => 'passkey.login.start',
-            'username' => $data['username'],
-            'user_id' => $user?->id,
-            'session_id' => $request->session()->getId(),
-            'user_agent' => $request->userAgent(),
-            'has_navigator_credentials' => $request->boolean('has_navigator_credentials'),
-            'referer' => $request->headers->get('referer'),
-            'origin_hint' => $data['origin_hint'] ?? null,
-        ];
-
+        $logContext = $this->logContext($request, $data, 'passkey.login.start', $user);
         Log::info('Passkey authentication login request started', $logContext);
 
         if (! $user) {
@@ -87,17 +67,13 @@ class PasskeyLoginController extends Controller
             return $this->authenticationFailureResponse();
         }
 
-        if (! $authenticated) {
-            Log::info('Passkey authentication result', array_merge($logContext, [
-                'authenticated' => false,
-            ]));
+        Log::info('Passkey authentication result', array_merge($logContext, [
+            'authenticated' => $authenticated,
+        ]));
 
+        if (! $authenticated) {
             return $this->authenticationFailureResponse();
         }
-
-        Log::info('Passkey authentication result', array_merge($logContext, [
-            'authenticated' => true,
-        ]));
 
         Auth::login($user, true);
         $request->session()->regenerate();
@@ -105,6 +81,20 @@ class PasskeyLoginController extends Controller
         return response()->json([
             'redirect' => route('dashboard'),
         ]);
+    }
+
+    private function logContext(Request $request, array $data, string $action, ?User $user = null): array
+    {
+        return [
+            'action' => $action,
+            'username' => $data['username'],
+            'user_id' => $user?->id,
+            'session_id' => $request->session()->getId(),
+            'user_agent' => $request->userAgent(),
+            'has_navigator_credentials' => $request->boolean('has_navigator_credentials'),
+            'referer' => $request->headers->get('referer'),
+            'origin_hint' => $data['origin_hint'] ?? null,
+        ];
     }
 
     private function authenticationFailureResponse(): JsonResponse

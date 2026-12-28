@@ -11,7 +11,6 @@
     <link rel="apple-touch-icon" type="image/png" sizes="512x512" href="{{ asset('favicon.png') }}">
     <title>{{ config('app.display_name') }}</title>
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@picocss/pico@2/css/pico.min.css">
-    <script>window.appDebug = @json(config('app.debug'));</script>
     @vite('resources/js/app.js')
     <style>
         :root {
@@ -34,7 +33,7 @@
         * { box-sizing: border-box; letter-spacing: 0; }
         html { overflow-x: hidden; }
         body { min-width: 0; background: var(--bg); color: var(--text); font-family: "Noto Sans JP", system-ui, -apple-system, sans-serif; }
-        body > header, body > main, body > footer { width: 100%; }
+        body > header, body > main { width: 100%; }
         a, button, input { border-radius: 6px; }
         button, [role="button"], input[type="submit"] { min-height: 44px; }
         button:focus-visible, a:focus-visible, input:focus-visible, summary:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
@@ -55,13 +54,12 @@
         .notice-error { border-color: #f1c0bb; background: var(--danger-soft); color: var(--danger); }
         .grid { display: grid; gap: 1rem; }
         @media (min-width: 768px) { .grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-        .muted { color: var(--muted); }
         .workflow-grid { display: grid; min-width: 0; align-items: start; gap: 1rem; grid-template-columns: 1fr; }
         @media (min-width: 1024px) { .workflow-grid { grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr); } }
         .full-span { grid-column: 1 / -1; }
         .panel { min-width: 0; margin: 0; padding: 1.25rem; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); box-shadow: none; }
         .panel-header { margin: -1.25rem -1.25rem 1.15rem; padding: 1rem 1.25rem; border-bottom: 1px solid var(--border); border-radius: 8px 8px 0 0; background: var(--surface-subtle); }
-        .panel-header h2, .panel-header h3 { margin: 0; color: var(--text); font-size: 1.05rem; line-height: 1.35; }
+        .panel-header h2 { margin: 0; color: var(--text); font-size: 1.05rem; line-height: 1.35; }
         .panel-header p { margin: 0.25rem 0 0; color: var(--muted); font-size: 0.875rem; }
         .stack { display: grid; }
         .stack.gap-sm { gap: 0.65rem; }
@@ -110,16 +108,9 @@
         .processing-overlay { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center; padding: 1rem; background: rgba(15, 23, 42, 0.55); backdrop-filter: blur(2px); }
         .processing-dialog { width: min(100%, 360px); margin: 0; padding: 1.25rem; border-radius: 8px; background: var(--surface); color: var(--text); text-align: center; }
         .processing-dialog p { margin-bottom: 1rem; }
-        .toast-container { position: fixed; left: 50%; top: 50%; z-index: 60; transform: translate(-50%, -50%); pointer-events: none; }
-        .toast-container.toast-active { animation: toast-fade-in 0.25s ease forwards; }
-        .toast { min-width: 240px; padding: 0.85rem 1.1rem; border-radius: 6px; background: #14532d; color: #f0fdf4; box-shadow: 0 10px 30px rgba(0,0,0,0.18); text-align: center; pointer-events: auto; }
-        @keyframes toast-fade-in { from { transform: translate(-50%, -50%) scale(0.96); opacity: 0; } to { transform: translate(-50%, -50%) scale(1); opacity: 1; } }
         @keyframes waveChar { 0% { transform: translateY(0); } 30% { transform: translateY(-4px); } 60% { transform: translateY(0); } 100% { transform: translateY(0); } }
         .message-char { display: inline-block; }
         .wave-char { animation: waveChar 1s ease-in-out infinite; }
-        .wave-char:nth-child(odd) { animation-delay: 0.08s; }
-        .wave-char:nth-child(2n) { animation-delay: 0.16s; }
-        .wave-char:nth-child(3n) { animation-delay: 0.24s; }
         .auth-shell { width: min(100%, 460px); margin: 1rem auto 0; }
         .auth-panel { margin: 0; padding: 1.5rem; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); box-shadow: none; }
         .auth-panel h1 { margin: 0 0 0.35rem; font-size: 1.45rem; }
@@ -191,14 +182,5 @@
     @endif
     {{ $slot ?? '' }}
 </main>
-<script>
-    document.addEventListener('DOMContentLoaded', () => {
-        document.querySelectorAll('form[action="{{ route('logout') }}"]')?.forEach((form) => {
-            form.addEventListener('submit', () => {
-                sessionStorage.setItem('lastLogoutClick', String(Date.now()));
-            });
-        });
-    });
-</script>
 </body>
 </html>

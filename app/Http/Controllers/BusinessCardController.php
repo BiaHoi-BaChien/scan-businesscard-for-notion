@@ -4,7 +4,6 @@ namespace App\Http\Controllers;
 
 use App\Services\NotionCardPhotos;
 use App\Services\PendingCardPhotos;
-use Closure;
 use DomainException;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
@@ -18,10 +17,21 @@ use Illuminate\Validation\ValidationException;
 
 class BusinessCardController extends Controller
 {
+    // Editable fields and their alternate names in the analysis response, in priority order.
+    private const CARD_FIELD_ALIASES = [
+        'name' => ['氏名', '名前'],
+        'job_title' => ['役職', 'title'],
+        'company' => ['会社名'],
+        'address' => ['住所'],
+        'website' => ['会社ホームページURL', '会社サイトURL'],
+        'email' => ['メールアドレス'],
+        'phone_number_1' => ['電話番号1', 'phone', 'mobile'],
+        'phone_number_2' => ['電話番号2'],
+        'industry' => ['業種'],
+    ];
+
     private string $browserUserAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
         .'(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
-
-    private array $imageExtensions = ['jpg', 'jpeg', 'png'];
 
     public function __construct(
         private readonly PendingCardPhotos $photos,
@@ -30,24 +40,17 @@ class BusinessCardController extends Controller
 
     public function analyze(Request $request)
     {
-        $extensionRule = function (string $attribute, $value, Closure $fail) {
-            if (! $value) {
-                return;
+        $sides = ['front', 'back'];
+        $rules = [];
+        foreach ($sides as $side) {
+            $rules[$side] = ['nullable', 'image', 'mimetypes:image/jpeg,image/png', 'max:4096'];
+            if ($request->file($side) instanceof UploadedFile) {
+                $rules[$side][] = 'extensions:jpg,jpeg,png';
             }
-
-            if (! $value instanceof UploadedFile) {
-                return;
-            }
-
-            $extension = strtolower($value->getClientOriginalExtension());
-
-            if (! in_array($extension, $this->imageExtensions, true)) {
-                $fail('アップロードできるファイルは: '.implode(', ', $this->imageExtensions).' のみです。');
-            }
-        };
-
-        $rules = ['nullable', 'image', 'mimetypes:image/jpeg,image/png', 'max:4096', $extensionRule];
-        $request->validate(['front' => $rules, 'back' => $rules]);
+        }
+        $request->validate($rules, [
+            'extensions' => 'アップロードできるファイルは: :values のみです。',
+        ]);
 
         if (! $request->file('front') && ! $request->file('back')) {
             return back()->withErrors(['analyze' => '表面または裏面の画像を選択してください'])->withInput();
@@ -60,18 +63,6 @@ class BusinessCardController extends Controller
         if (! $apiKey) {
             return back()->withErrors(['analyze' => 'OpenAI APIキーが未設定です']);
         }
-
-        $analysis = [
-            'name' => null,
-            'job_title' => null,
-            'company' => null,
-            'address' => null,
-            'website' => null,
-            'email' => null,
-            'phone_number_1' => null,
-            'phone_number_2' => null,
-            'industry' => null,
-        ];
 
         $analysisLock = Cache::lock(
             'openai-analysis:'.(string) $request->user()->getAuthIdentifier(),
@@ -88,7 +79,7 @@ class BusinessCardController extends Controller
             }
             $photos = [];
             $imageInputs = [];
-            foreach (['front', 'back'] as $side) {
+            foreach ($sides as $side) {
                 $file = $request->file($side);
                 if (! $file) {
                     continue;
@@ -137,30 +128,17 @@ class BusinessCardController extends Controller
             return back()->withErrors(['analyze' => '解析結果の形式が不正です']);
         }
 
-        $normalized = [];
-        $aliases = [
-            'name' => ['氏名', '名前', 'name'],
-            'job_title' => ['役職', 'title', 'job_title'],
-            'company' => ['会社名', 'company'],
-            'address' => ['住所', 'address'],
-            'website' => ['会社ホームページURL', '会社サイトURL', 'website'],
-            'email' => ['メールアドレス', 'email'],
-            'phone_number_1' => ['電話番号1', 'phone', 'mobile', 'phone_number_1'],
-            'phone_number_2' => ['電話番号2', 'phone_number_2'],
-            'industry' => ['業種', 'industry'],
-        ];
-
-        foreach ($aliases as $canonical => $keys) {
-            foreach ($keys as $alias) {
+        $defaults = array_fill_keys(array_keys(self::CARD_FIELD_ALIASES), null);
+        $analysis = array_merge($defaults, $decoded);
+        foreach (self::CARD_FIELD_ALIASES as $field => $aliases) {
+            foreach ($aliases as $alias) {
                 if (array_key_exists($alias, $decoded)) {
-                    $normalized[$canonical] = $decoded[$alias];
+                    $analysis[$field] = $decoded[$alias];
                     break;
                 }
             }
         }
 
-        $decoded = array_merge($decoded, $normalized);
-        $analysis = array_merge($analysis, $decoded);
         // The exchange date comes from the confirmation form, never from the card.
         unset($analysis['exchange_date']);
 
@@ -175,9 +153,7 @@ class BusinessCardController extends Controller
             'analysis_photo_sides' => array_keys($photos),
         ]);
 
-        return redirect()->route('dashboard')
-            ->with('status', '解析が完了しました')
-            ->with('toast', 'analysis_complete');
+        return redirect()->route('dashboard')->with('status', '解析が完了しました');
     }
 
     private function buildOpenAiErrorMessage(Response $response): string
@@ -260,21 +236,8 @@ class BusinessCardController extends Controller
         }
 
         $analysis += ['exchange_date' => today()->toDateString()];
-        $fields = [
-            'name',
-            'job_title',
-            'company',
-            'address',
-            'website',
-            'email',
-            'phone_number_1',
-            'phone_number_2',
-            'industry',
-            'exchange_date',
-        ];
-
-        $inputOverrides = $request->only($fields);
-        foreach ($inputOverrides as $key => $value) {
+        $fields = [...array_keys(self::CARD_FIELD_ALIASES), 'exchange_date'];
+        foreach ($request->only($fields) as $key => $value) {
             if (! array_key_exists($key, $analysis)) {
                 continue;
             }
@@ -310,10 +273,6 @@ class BusinessCardController extends Controller
             $config = $mapping[$key];
             $name = $config['name'] ?? $key;
             $type = $config['type'] ?? 'rich_text';
-
-            if (is_string($value) && trim($value) === '') {
-                $value = null;
-            }
 
             $payloadProperties[$name] = $this->mapNotionProperty($type, $value);
         }
@@ -488,8 +447,7 @@ class BusinessCardController extends Controller
             return $response->withErrors(['clear' => '写真付きで登録しましたが、一時写真を削除できませんでした。「入力内容をクリア」で削除を再試行してください。']);
         }
 
-        return $response->with('status', 'Notionへの登録が完了しました')
-            ->with('toast', 'notion_complete');
+        return $response->with('status', 'Notionへの登録が完了しました');
     }
 
     public function clear(Request $request)
@@ -518,18 +476,18 @@ class BusinessCardController extends Controller
 
     private function mapNotionProperty(string $type, $value): array
     {
-        $valueIsEmpty = is_string($value) ? trim($value) === '' : $value === null;
+        if (is_string($value) && trim($value) === '') {
+            $value = null;
+        }
 
         return match ($type) {
             'title' => ['title' => [[
-                'text' => ['content' => $valueIsEmpty ? '名前未入力' : (string) $value],
+                'text' => ['content' => (string) ($value ?? '名前未入力')],
             ]]],
             'select' => ['select' => $value ? ['name' => (string) $value] : null],
-            'url' => ['url' => $value ?: null],
-            'email' => ['email' => $value ?: null],
-            'phone_number' => ['phone_number' => $value ?: null],
-            'date' => ['date' => $valueIsEmpty ? null : ['start' => $value]],
-            default => ['rich_text' => [['text' => ['content' => (string) ($value ?? '')]]]],
+            'url', 'email', 'phone_number' => [$type => $value ?: null],
+            'date' => ['date' => $value === null ? null : ['start' => $value]],
+            default => ['rich_text' => [['text' => ['content' => (string) $value]]]],
         };
     }
 }

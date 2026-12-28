@@ -34,6 +34,7 @@ class AuthControllerTest extends TestCase
         $response->assertRedirect(route('dashboard'));
 
         $this->assertNotSame($oldSessionId, Session::getId());
+        $this->get(route('login.form'))->assertRedirect(route('dashboard'));
     }
 
     public function test_login_failure_does_not_reveal_whether_username_exists(): void
@@ -111,6 +112,11 @@ class AuthControllerTest extends TestCase
             ])
             ->assertTooManyRequests()
             ->assertHeader('Retry-After');
+
+        // Password and passkey logins have independent counters.
+        $this->withServerVariables(['REMOTE_ADDR' => '203.0.113.10'])
+            ->postJson(route('passkeys.options'), ['username' => $user->username])
+            ->assertOk();
     }
 
     public function test_login_is_rate_limited_across_usernames_from_same_ip(): void
@@ -139,8 +145,7 @@ class AuthControllerTest extends TestCase
     {
         $baseUrl = 'https://clb-biahoi.net/notion_scan_business_card';
         config(['app.url' => $baseUrl]);
-        URL::forceRootUrl($baseUrl);
-        URL::forceScheme('https');
+        (new AppServiceProvider($this->app))->boot();
 
         $this->assertSame('login', app('router')->getRoutes()->getByName('login.form')->uri());
         $this->assertSame($baseUrl.'/dashboard', route('dashboard'));
