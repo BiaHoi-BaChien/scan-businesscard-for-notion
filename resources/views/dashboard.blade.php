@@ -7,7 +7,7 @@
                     <p>表面・裏面のどちらか1枚から解析できます。プレビューの向きでNotionに添付します。</p>
                 </div>
             </header>
-            <form method="POST" action="{{ route('cards.analyze') }}" enctype="multipart/form-data" class="stack gap-sm" @submit.prevent="submit($event)" data-message="解析中..." data-success="解析が完了しました" data-upload-form>
+            <form method="POST" action="{{ route('cards.analyze') }}" enctype="multipart/form-data" class="stack gap-sm" @submit.prevent="submit($event)" data-message="解析中..." data-upload-form>
                 @csrf
                 @foreach(['front' => '表面', 'back' => '裏面'] as $side => $label)
                     <fieldset class="photo-field" aria-label="{{ $label }}"
@@ -74,7 +74,7 @@
                     $pendingPhotos = ($notionResult['status'] ?? null) === 'photos_pending';
                 @endphp
                 @if($analysis)
-                    <form method="POST" action="{{ route('cards.notion') }}" class="stack gap-sm" data-message="Notionへ登録中..." data-success="Notionへの登録が完了しました" @submit.prevent="!hasSelection() && submit($event)" x-data="{ ok: false }">
+                    <form method="POST" action="{{ route('cards.notion') }}" class="stack gap-sm" data-message="Notionへ登録中..." @submit.prevent="!hasSelection() && submit($event)" x-data="{ ok: false }">
                         @csrf
                         <input type="hidden" name="submission_id" value="{{ session('analysis_submission_id') }}">
                         <div class="grid grid-2">
@@ -168,14 +168,14 @@
             </form>
         </div>
 
-        <template x-if="processing && showOverlay">
+        <template x-if="processing && message">
             <div class="processing-overlay" role="dialog" aria-modal="true" aria-label="処理状況">
                 <article class="processing-dialog">
-                    <p class="wave-text" aria-live="assertive">
-                        <template x-for="(char, idx) in messageChars" :key="idx">
+                    <p aria-live="assertive">
+                        <template x-for="(char, idx) in message.split('')" :key="idx">
                             <span
                                 class="message-char"
-                                :class="{ 'wave-char': shouldAnimateMessage() }"
+                                :class="{ 'wave-char': message !== successMessage }"
                                 :style="`animation-delay:${idx * 60}ms`"
                                 x-text="char"
                             ></span>
@@ -257,20 +257,7 @@
             processing: false,
             controller: null,
             message: '',
-            messageChars: [],
-            showOverlay: true,
             successMessage: '処理が完了しました',
-            setMessage(msg) {
-                this.message = msg || '';
-                this.messageChars = this.message.split('');
-            },
-            async handleSuccess() {
-                this.setMessage(this.successMessage);
-                await new Promise(resolve => setTimeout(resolve, 800));
-            },
-            shouldAnimateMessage() {
-                return this.message !== this.successMessage;
-            },
             httpErrorMessage(response, form) {
                 switch (response.status) {
                     case 401:
@@ -290,20 +277,18 @@
                         return `サーバーで処理に失敗しました（HTTP ${response.status}）。`;
                 }
             },
-            async clearAll(event) {
+            clearAll(event) {
                 if (this.processing) return;
                 this.clearForm();
-                await this.submit(event, { overlay: false });
+                return this.submit(event);
             },
-            async submit(event, opts = {}) {
+            async submit(event) {
                 const uploading = event.target.hasAttribute('data-upload-form');
                 if (this.processing || (uploading && !this.canAnalyze())) return;
-                this.showOverlay = opts.overlay !== false;
+                this.message = event.target.dataset.message ?? '処理中...';
                 this.processing = true;
-                this.setMessage(this.showOverlay ? (event.target.dataset.message || '処理中...') : '');
                 const controller = new AbortController();
                 this.controller = controller;
-                let successHandled = false;
 
                 try {
                     const formData = new FormData(event.target);
@@ -325,7 +310,6 @@
 
                     if (contentType.includes('text/html')) {
                         const html = await response.text();
-                        successHandled = true;
                         if (uploading) this.clearForm();
                         document.open();
                         document.write(html);
@@ -334,13 +318,12 @@
                     }
 
                     if (response.redirected) {
-                        successHandled = true;
                         window.location.href = response.url;
                         return;
                     }
 
-                    await this.handleSuccess();
-                    successHandled = true;
+                    if (this.message) this.message = this.successMessage;
+                    await new Promise(resolve => setTimeout(resolve, 800));
                     window.location.reload();
                 } catch (e) {
                     if (e.name === 'AbortError') return;
@@ -348,60 +331,20 @@
                 } finally {
                     if (this.controller === controller) {
                         this.processing = false;
-                        this.showOverlay = true;
-                        if (!successHandled) this.setMessage('');
+                        this.controller = null;
                     }
                 }
             },
             cancel() {
-                if (this.controller) {
-                    this.controller.abort();
-                }
+                this.controller?.abort();
                 this.processing = false;
-                this.showOverlay = true;
-                this.setMessage('');
+                this.controller = null;
             }
         }
     }
 
     (() => {
-        const base64URLToBuffer = (value) => {
-            const normalized = value.replace(/-/g, '+').replace(/_/g, '/');
-            const padded = normalized.padEnd(normalized.length + (4 - (normalized.length % 4)) % 4, '=');
-
-            return Uint8Array.from(atob(padded), c => c.charCodeAt(0)).buffer;
-        };
-        const bufferToBase64URL = (buffer) => btoa(String.fromCharCode(...new Uint8Array(buffer))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-
-        const setMessage = (message, isError = false) => {
-            const el = document.getElementById('passkey-register-message');
-            if (!el) return;
-            el.textContent = message || '';
-            el.classList.toggle('is-error', isError);
-        };
-
-        const transformOptions = (options) => {
-            if (!options?.challenge) return null;
-
-            const publicKey = { ...options };
-            publicKey.challenge = base64URLToBuffer(options.challenge);
-
-            if (options.user?.id) {
-                publicKey.user = {
-                    ...options.user,
-                    id: base64URLToBuffer(options.user.id),
-                };
-            }
-
-            if (Array.isArray(options.excludeCredentials)) {
-                publicKey.excludeCredentials = options.excludeCredentials.map(item => ({
-                    ...item,
-                    id: base64URLToBuffer(item.id),
-                }));
-            }
-
-            return publicKey;
-        };
+        @include('auth.passkey-helpers', ['messageId' => 'passkey-register-message'])
 
         const formatAttestation = (credential) => ({
             id: credential.id,

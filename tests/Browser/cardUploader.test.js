@@ -202,7 +202,10 @@ test('cancelling an oversized encode prevents further conversions and submission
     });
     await page.getByText('解析する', { exact: true }).click();
     await page.waitForFunction(() => Boolean(window.finishEncode));
+    const dialog = page.getByRole('dialog', { name: '処理状況' });
+    assert.equal((await dialog.locator('p').textContent()).trim(), '解析中...');
     await page.getByText('キャンセル').click();
+    assert(await dialog.isHidden());
     await page.evaluate(() => window.finishEncode());
     assert.equal(await page.evaluate(() => window.encodeCalls), 1);
     assert.deepEqual(posts, []);

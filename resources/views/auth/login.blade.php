@@ -39,8 +39,6 @@
         document.cookie = `${encodeURIComponent(name)}=${encodeURIComponent(value)}; expires=${expires}; path=/`;
     };
 
-    const getCsrfMeta = () => document.querySelector('meta[name="csrf-token"]');
-
     const usernameInput = document.querySelector('input[name="username"]');
     const savedUsername = getCookie(COOKIE_NAME);
     if (savedUsername && usernameInput) {
@@ -54,40 +52,11 @@
         }
     });
 
-    const passkeyLogin = (() => {
-        const base64URLToBuffer = (value) => {
-            const normalized = value.replace(/-/g, '+').replace(/_/g, '/');
-            const padded = normalized.padEnd(normalized.length + (4 - (normalized.length % 4)) % 4, '=');
+    (() => {
+        @include('auth.passkey-helpers', ['messageId' => 'passkey-login-message'])
 
-            return Uint8Array.from(atob(padded), c => c.charCodeAt(0)).buffer;
-        };
-        const bufferToBase64URL = (buffer) => btoa(String.fromCharCode(...new Uint8Array(buffer))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
         let inFlight = false;
-        let attemptId = 0;
         const reloadFlagKey = 'passkey-reloaded-after-stale';
-
-        const setMessage = (message, isError = false) => {
-            const el = document.getElementById('passkey-login-message');
-            if (!el) return;
-            el.textContent = message || '';
-            el.classList.toggle('is-error', isError);
-        };
-
-        const transformOptions = (options) => {
-            if (!options?.challenge) return null;
-
-            const publicKey = { ...options };
-            publicKey.challenge = base64URLToBuffer(options.challenge);
-
-            if (Array.isArray(options.allowCredentials)) {
-                publicKey.allowCredentials = options.allowCredentials.map(item => ({
-                    ...item,
-                    id: base64URLToBuffer(item.id),
-                }));
-            }
-
-            return publicKey;
-        };
 
         const formatAssertion = (assertion) => ({
             id: assertion.id,
@@ -103,8 +72,6 @@
         });
 
         const fetchJson = async (url, payload) => {
-            const csrfMeta = getCsrfMeta();
-
             let response;
             try {
                 response = await fetch(url, {
@@ -113,14 +80,12 @@
                     cache: 'no-store',
                     headers: {
                         'Content-Type': 'application/json',
-                        'X-CSRF-TOKEN': csrfMeta?.content || '',
+                        'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.content || '',
                     },
                     body: JSON.stringify(payload),
                 });
-            } catch (error) {
-                const requestError = new Error('ネットワークエラーが発生しました。');
-                requestError.url = url;
-                throw requestError;
+            } catch {
+                throw new Error('ネットワークエラーが発生しました。');
             }
 
             const data = await response.json().catch(() => ({}));
@@ -128,8 +93,6 @@
             if (!response.ok) {
                 const err = new Error(data?.message || 'リクエストに失敗しました。');
                 err.responseStatus = response.status;
-                err.responseBody = data;
-                err.url = url;
                 throw err;
             }
 
@@ -137,16 +100,14 @@
         };
 
         const login = async () => {
-            if (inFlight) {
-                return; // prevent reusing a previous attempt
-            }
+            if (inFlight) return;
 
             if (!('credentials' in navigator) || !('PublicKeyCredential' in window)) {
                 setMessage('このブラウザはパスキーに対応していません。', true);
                 return;
             }
 
-            const username = document.querySelector('input[name="username"]').value.trim();
+            const username = usernameInput.value.trim();
             if (!username) {
                 setMessage('ユーザー名を入力してください。', true);
                 return;
@@ -154,7 +115,6 @@
 
             setMessage('パスキー認証を開始します...');
             inFlight = true;
-            const currentAttempt = ++attemptId;
 
             try {
                 const optionPayload = await fetchJson('{{ route('passkeys.options') }}', { username });
@@ -164,17 +124,7 @@
                     throw new Error('認証オプションの取得に失敗しました。');
                 }
 
-                if (currentAttempt !== attemptId) {
-                    return; // aborted because a newer attempt started
-                }
-
-                const assertion = await navigator.credentials.get({ publicKey }).catch((error) => {
-                    throw error;
-                });
-
-                if (currentAttempt !== attemptId) {
-                    return; // aborted because a newer attempt started
-                }
+                const assertion = await navigator.credentials.get({ publicKey });
 
                 const result = await fetchJson('{{ route('passkeys.login') }}', {
                     username,
@@ -198,8 +148,7 @@
                 inFlight = false;
             }
         };
-        return { login };
-    })();
 
-    document.querySelector('[data-passkey-login]')?.addEventListener('click', () => passkeyLogin.login());
+        document.querySelector('[data-passkey-login]')?.addEventListener('click', login);
+    })();
 </script>

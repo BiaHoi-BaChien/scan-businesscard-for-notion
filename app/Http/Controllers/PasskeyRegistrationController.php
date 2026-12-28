@@ -33,7 +33,7 @@ class PasskeyRegistrationController extends Controller
         ]);
 
         try {
-            $passkey = $passkeyManager->register(
+            $passkeyManager->register(
                 $request->user(),
                 $data['data'],
                 $data['state'],

@@ -15,7 +15,7 @@ return [
      * After a successful authentication attempt using a passkey
      * we'll redirect to this URL.
      */
-    'redirect_to_after_login' => env('PASSKEY_LOGIN_REDIRECT', ($appPath === '' ? '' : $appPath).'/dashboard'),
+    'redirect_to_after_login' => env('PASSKEY_LOGIN_REDIRECT', $appPath.'/dashboard'),
 
     /*
      * These class are responsible for performing core tasks regarding passkeys.

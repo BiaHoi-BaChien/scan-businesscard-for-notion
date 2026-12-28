@@ -79,8 +79,12 @@ class BusinessCardControllerTest extends TestCase
                 'choices' => [[
                     'message' => [
                         'content' => json_encode([
+                            'name' => 'Lower priority',
                             '名前' => '山田 太郎',
                             '役職' => 'CTO',
+                            '会社名' => null,
+                            'company' => 'Lower priority',
+                            'email' => 'test@example.com',
                             'exchange_date' => '2000-01-01',
                         ]),
                     ],
@@ -92,10 +96,13 @@ class BusinessCardControllerTest extends TestCase
             'front' => $this->createTestImage('front.png'),
         ]);
 
-        $response->assertRedirect(route('dashboard'));
+        $response->assertRedirect(route('dashboard'))->assertSessionHas('status', '解析が完了しました');
 
         $this->assertSame('山田 太郎', session('analysis.name'));
         $this->assertSame('CTO', session('analysis.job_title'));
+        $this->assertNull(session('analysis.company'));
+        $this->assertSame('test@example.com', session('analysis.email'));
+        $this->assertArrayHasKey('address', session('analysis'));
         $response->assertSessionMissing('analysis.exchange_date');
 
         Http::assertSent(fn ($request) => $request->url() === 'https://api.openai.com/v1/chat/completions'
@@ -133,9 +140,12 @@ class BusinessCardControllerTest extends TestCase
 
         $response = $this->actingAs($user)->post(route('cards.analyze'), [
             'front' => $this->createTestImage('front.gif'),
+            'back' => $this->createTestImage('back'),
         ]);
 
-        $response->assertSessionHasErrors('front');
+        $message = 'アップロードできるファイルは: jpg, jpeg, png のみです。';
+        $response->assertSessionHasErrors(['front' => $message, 'back' => $message]);
+        Http::assertNothingSent();
     }
 
     public function test_analyze_handles_non_file_input_without_crashing(): void
@@ -686,6 +696,9 @@ class BusinessCardControllerTest extends TestCase
             'name' => '山田 太郎',
             'company' => 'ACME Inc.',
             'job_title' => null,
+            'email' => 'test@example.com',
+            'website' => '   ',
+            'phone_number_1' => '03-1234-5678',
             'custom_field' => 'should be ignored',
         ];
 
@@ -713,6 +726,9 @@ class BusinessCardControllerTest extends TestCase
                 && ($properties['名前']['title'][0]['text']['content'] ?? null) === '山田 太郎'
                 && ($properties['会社名']['rich_text'][0]['text']['content'] ?? null) === 'ACME Inc.'
                 && ($properties['役職']['rich_text'][0]['text']['content'] ?? null) === 'CTO'
+                && $properties['メールアドレス'] === ['email' => 'test@example.com']
+                && $properties['会社サイトURL'] === ['url' => null]
+                && $properties['電話番号1'] === ['phone_number' => '03-1234-5678']
                 && ! array_key_exists('custom_field', $properties);
         });
     }

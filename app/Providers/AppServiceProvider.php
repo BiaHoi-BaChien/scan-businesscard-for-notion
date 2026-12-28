@@ -17,11 +17,6 @@ use Illuminate\Support\Str;
 
 class AppServiceProvider extends ServiceProvider
 {
-    public function register(): void
-    {
-        //
-    }
-
     public function boot(): void
     {
         Event::listen(Login::class, function (Login $event): void {
@@ -37,23 +32,16 @@ class AppServiceProvider extends ServiceProvider
             rescue(fn () => app(PendingCardPhotos::class)->discard(session('analysis_submission_id')));
         });
 
-        RateLimiter::for('login', function (Request $request) {
+        $loginLimits = function (Request $request) {
             $username = Str::lower(trim((string) $request->input('username')));
 
             return [
                 Limit::perMinute(5)->by($username.'|'.$request->ip()),
                 Limit::perMinute(20)->by($request->ip()),
             ];
-        });
-
-        RateLimiter::for('passkeyLogin', function (Request $request) {
-            $username = Str::lower(trim((string) $request->input('username')));
-
-            return [
-                Limit::perMinute(5)->by($username.'|'.$request->ip()),
-                Limit::perMinute(20)->by($request->ip()),
-            ];
-        });
+        };
+        RateLimiter::for('login', $loginLimits);
+        RateLimiter::for('passkeyLogin', $loginLimits);
 
         RateLimiter::for('passkeyRegistration', function (Request $request) {
             $userId = (string) $request->user()?->getAuthIdentifier();
@@ -93,19 +81,15 @@ class AppServiceProvider extends ServiceProvider
             $forcedRootUrl = rtrim($appUrl, '/');
             $appPath = parse_url($appUrl, PHP_URL_PATH);
 
-            if (is_string($appPath) && trim($appPath, '/') !== '') {
-                URL::forceRootUrl($forcedRootUrl);
-            } elseif ($this->app->bound('request')) {
-                $requestBaseUrl = request()->getBaseUrl();
+            if (trim((string) $appPath, '/') === '' && $this->app->bound('request')) {
+                $requestBaseUrl = trim(request()->getBaseUrl(), '/');
 
-                if (is_string($requestBaseUrl) && trim($requestBaseUrl, '/') !== '') {
-                    $forcedRootUrl .= '/'.trim($requestBaseUrl, '/');
+                if ($requestBaseUrl !== '') {
+                    $forcedRootUrl .= '/'.$requestBaseUrl;
                 }
-
-                URL::forceRootUrl($forcedRootUrl);
-            } else {
-                URL::forceRootUrl($forcedRootUrl);
             }
+
+            URL::forceRootUrl($forcedRootUrl);
 
             if ($scheme = parse_url($appUrl, PHP_URL_SCHEME)) {
                 URL::forceScheme($scheme);
